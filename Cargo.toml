@@ -1,0 +1,11 @@
+[package]
+name = "login"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+lopdf = { version = "0.48.0", default-features = false }
+quick-xml = "0.43.0"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
