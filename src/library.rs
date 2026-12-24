@@ -10,7 +10,7 @@ use eframe::egui::{
 use crate::ai::Connection;
 use crate::file_browser::{Action, FileBrowser};
 use crate::reader::ReaderView;
-use crate::reading_store::BookStore;
+use crate::reading_store::{BookStore, CachedBook};
 use crate::{AMBER, APP_NAME, CREAM, ERROR, Lang, MUTED, book, primary_button, text_button};
 
 const EXTENSIONS: [&str; 3] = ["epub", "pdf", "txt"];
@@ -24,6 +24,8 @@ struct Texts {
     or_click: &'static str,
     formats: &'static str,
     remove: &'static str,
+    shelf: &'static str,
+    no_books: &'static str,
     read: &'static str,
     bad_type: &'static str,
     unreadable: &'static str,
@@ -39,6 +41,8 @@ const TR: Texts = Texts {
     or_click: "veya dosya seçmek için tıklayın",
     formats: "EPUB, PDF veya TXT",
     remove: "Kaldır",
+    shelf: "Kitaplığım",
+    no_books: "Henüz kayıtlı kitap yok.",
     read: "Oku",
     bad_type: "Bu dosya türü desteklenmiyor. EPUB, PDF veya TXT seçin.",
     unreadable: "Dosya okunamadı.",
@@ -54,6 +58,8 @@ const EN: Texts = Texts {
     or_click: "or click to choose a file",
     formats: "EPUB, PDF or TXT",
     remove: "Remove",
+    shelf: "My books",
+    no_books: "No saved books yet.",
     read: "Read",
     bad_type: "This file type isn't supported. Choose EPUB, PDF or TXT.",
     unreadable: "The file couldn't be read.",
@@ -72,14 +78,11 @@ enum FileError {
 pub struct Book {
     pub path: PathBuf,
     name: String,
-    kind: String,
-    bytes: u64,
 }
 
 impl Book {
     fn open(path: &Path) -> Result<Self, FileError> {
-        let extension = path
-            .extension()
+        path.extension()
             .and_then(|e| e.to_str())
             .map(str::to_ascii_lowercase)
             .filter(|e| EXTENSIONS.contains(&e.as_str()))
@@ -98,8 +101,6 @@ impl Book {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            kind: extension.to_ascii_uppercase(),
-            bytes: meta.len(),
         })
     }
 }
@@ -111,6 +112,8 @@ pub struct Library {
     reader: Option<ReaderView>,
     browser: Option<FileBrowser>,
     connection: Connection,
+    cached: Option<Vec<CachedBook>>,
+    cache_error: Option<String>,
 }
 
 impl Library {
@@ -208,7 +211,7 @@ impl Library {
                 }
 
                 ui.add_space(12.0);
-                self.selected_card(ui, t);
+                self.shelf(ui, t, (screen.height() - 430.0).max(110.0));
             });
         });
 
@@ -225,53 +228,109 @@ impl Library {
         sign_out
     }
 
-    /// A rejected file leaves the previous choice in place.
+    /// Copy an imported book into application storage before opening it.
     fn select(&mut self, path: &Path) {
         match Book::open(path) {
-            Ok(chosen) => {
-                self.reader = Some(ReaderView::open(&chosen.path, &chosen.name));
-                self.selected = Some(chosen);
-                self.error = None;
-            }
+            Ok(chosen) => match BookStore::open(&chosen.path, &chosen.name) {
+                Ok(store) => {
+                    self.cached = None;
+                    self.cache_error = None;
+                    self.open_cached(&store.source, &store.title);
+                    self.error = None;
+                }
+                Err(error) => self.cache_error = Some(error),
+            },
             Err(error) => self.error = Some(error),
         }
     }
 
-    fn selected_card(&mut self, ui: &mut Ui, t: &Texts) {
-        let Some(chosen) = &self.selected else {
-            return;
-        };
+    fn open_cached(&mut self, path: &Path, title: &str) {
+        match Book::open(path) {
+            Ok(mut chosen) => {
+                chosen.name = title.to_owned();
+                self.reader = Some(ReaderView::open(&chosen.path, &chosen.name));
+                self.selected = Some(chosen);
+                self.cache_error = None;
+            }
+            Err(_) => self.cache_error = Some("The saved book could not be opened.".into()),
+        }
+    }
 
-        Frame::new()
-            .fill(Color32::from_black_alpha(190))
-            .stroke(Stroke::new(1.0, Color32::from_rgb(104, 82, 60)))
-            .corner_radius(14)
-            .inner_margin(Margin::symmetric(18, 14))
+    fn shelf(&mut self, ui: &mut Ui, t: &Texts, height: f32) {
+        if self.cached.is_none() {
+            match BookStore::list() {
+                Ok(books) => self.cached = Some(books),
+                Err(error) => {
+                    self.cache_error = Some(error);
+                    self.cached = Some(Vec::new());
+                }
+            }
+        }
+        ui.label(RichText::new(t.shelf).font(book(22.0)).color(CREAM));
+        if let Some(error) = &self.cache_error {
+            ui.label(RichText::new(error).color(ERROR));
+        }
+        let books = self.cached.as_ref().cloned().unwrap_or_default();
+        if books.is_empty() {
+            ui.label(RichText::new(t.no_books).color(MUTED));
+            return;
+        }
+        let mut open = None;
+        egui::ScrollArea::vertical()
+            .id_salt("saved_books")
+            .max_height(height)
             .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let size = (ui.available_width() - 240.0).max(80.0);
-                    ui.allocate_ui(vec2(size, 40.0), |ui| {
-                        ui.set_width(size);
-                        ui.vertical(|ui| {
-                            let title = RichText::new(&chosen.name).font(book(17.0)).color(CREAM);
-                            ui.add(egui::Label::new(title).truncate())
-                                .on_hover_text(chosen.path.display().to_string());
-                            let detail = format!("{} · {}", chosen.kind, file_size(chosen.bytes));
-                            ui.label(RichText::new(detail).size(12.0).color(MUTED));
+                for saved in &books {
+                    Frame::new()
+                        .fill(Color32::from_black_alpha(190))
+                        .stroke(Stroke::new(1.0, Color32::from_rgb(104, 82, 60)))
+                        .corner_radius(14)
+                        .inner_margin(Margin::symmetric(18, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                let size = (ui.available_width() - 230.0).max(80.0);
+                                ui.allocate_ui(vec2(size, 40.0), |ui| {
+                                    ui.set_width(size);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&saved.title)
+                                                .font(book(17.0))
+                                                .color(CREAM),
+                                        )
+                                        .truncate(),
+                                    );
+                                    let kind = saved
+                                        .source
+                                        .extension()
+                                        .unwrap_or_default()
+                                        .to_string_lossy()
+                                        .to_uppercase();
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{kind} · {}",
+                                            file_size(saved.bytes)
+                                        ))
+                                        .size(12.0)
+                                        .color(MUTED),
+                                    );
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if primary_button(ui, t.read) {
+                                        open = Some(saved.clone());
+                                    }
+                                    ui.add_enabled_ui(false, |ui| {
+                                        text_button(ui, t.remove, MUTED);
+                                    });
+                                });
+                            });
                         });
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, t.read) {
-                            self.reader = Some(ReaderView::open(&chosen.path, &chosen.name));
-                        }
-                        ui.add_space(8.0);
-                        ui.add_enabled_ui(false, |ui| {
-                            text_button(ui, t.remove, MUTED);
-                        });
-                    });
-                });
+                    ui.add_space(6.0);
+                }
             });
+        if let Some(saved) = open {
+            self.open_cached(&saved.source, &saved.title);
+        }
     }
 }
 
@@ -371,7 +430,8 @@ mod tests {
         };
 
         let good = Book::open(&write("Story.EPUB", "text")).unwrap();
-        assert_eq!((good.name.as_str(), good.kind.as_str()), ("Story", "EPUB"));
+        assert_eq!(good.name, "Story");
+        assert_eq!(good.path.extension().unwrap(), "EPUB");
         let error = |path: PathBuf| Book::open(&path).unwrap_err();
         assert_eq!(error(write("photo.png", "x")), FileError::BadType);
         assert_eq!(error(write("empty.txt", "")), FileError::Empty);

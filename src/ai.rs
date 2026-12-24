@@ -1,4 +1,4 @@
-//! OpenAI Image API connection and generation.
+//! Image provider connections and generation.
 
 use std::path::Path;
 
@@ -8,19 +8,69 @@ use serde_json::{Value, json};
 
 use crate::{CREAM, Lang, MUTED, diagnostics};
 
-pub struct Connection {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    OpenAi,
+    Gemini,
+}
+
+impl Provider {
+    fn index(self) -> usize {
+        match self {
+            Self::OpenAi => 0,
+            Self::Gemini => 1,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Gemini => "Gemini",
+        }
+    }
+
+    fn models(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Self::OpenAi => &[
+                ("GPT Image 2.6 Flare", "gpt-image-2.6-flare"),
+                ("GPT Image 2.6 Sunburst", "gpt-image-2.6-sunburst"),
+            ],
+            Self::Gemini => &[
+                ("Nano Banana 3", "gemini-nano-banana-3"),
+                ("Nano Banana 2.1", "gemini-nano-banana-2.1"),
+                ("Nano Banana 2 Lite", "gemini-3.1-flash-lite-image"),
+            ],
+        }
+    }
+}
+
+pub struct RequestConfig {
+    pub provider: Provider,
+    pub model: &'static str,
     key: String,
+}
+
+pub struct Connection {
+    provider: Provider,
+    keys: [String; 2],
+    models: [usize; 2],
     input: String,
     show_prompt: bool,
 }
 
 impl Default for Connection {
     fn default() -> Self {
+        let env_key = |name| std::env::var(name).unwrap_or_default().trim().to_owned();
+        let keys = [env_key("OPENAI_API_KEY"), env_key("GEMINI_API_KEY")];
+        let provider = if keys[0].is_empty() && !keys[1].is_empty() {
+            Provider::Gemini
+        } else {
+            Provider::OpenAi
+        };
         Self {
-            key: std::env::var("OPENAI_API_KEY")
-                .unwrap_or_default()
-                .trim()
-                .to_owned(),
+            provider,
+            keys,
+            models: [0, 0],
             input: String::new(),
             show_prompt: false,
         }
@@ -29,19 +79,39 @@ impl Default for Connection {
 
 impl Connection {
     pub fn connected(&self) -> bool {
-        !self.key.is_empty()
+        !self.keys[self.provider.index()].is_empty()
     }
-    pub fn key(&self) -> String {
-        self.key.clone()
+    pub fn provider(&self) -> Provider {
+        self.provider
+    }
+    pub fn request(&self) -> RequestConfig {
+        let index = self.provider.index();
+        RequestConfig {
+            provider: self.provider,
+            model: self.provider.models()[self.models[index]].1,
+            key: self.keys[index].clone(),
+        }
     }
     pub fn prompt_open(&self) -> bool {
         self.show_prompt
     }
     pub fn prompt(&mut self) {
         if !self.show_prompt {
-            diagnostics::event("OpenAI connection dialog opened");
+            diagnostics::event("AI connection dialog opened");
         }
         self.show_prompt = true;
+    }
+
+    pub fn model_ui(&mut self, ui: &mut egui::Ui) {
+        let index = self.provider.index();
+        let models = self.provider.models();
+        egui::ComboBox::from_id_salt(("image_model", index))
+            .selected_text(models[self.models[index]].0)
+            .show_ui(ui, |ui| {
+                for (i, (name, _)) in models.iter().enumerate() {
+                    ui.selectable_value(&mut self.models[index], i, *name);
+                }
+            });
     }
 
     pub fn ui(&mut self, ctx: &egui::Context, lang: Lang) -> bool {
@@ -49,32 +119,57 @@ impl Connection {
             return false;
         }
         let label = |en: &'static str, tr: &'static str| if lang == Lang::Tr { tr } else { en };
-        let mut connected = false;
+        let mut ready = false;
         let mut close = false;
-        let response = egui::Modal::new(egui::Id::unique("openai_connection")).show(ctx, |ui| {
-            ui.set_width(430.0);
-            ui.heading(label("Connect OpenAI", "OpenAI bağlantısı"));
+        let response = egui::Modal::new(egui::Id::unique("ai_connection")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(label("AI connections", "Yapay zekâ bağlantıları"));
             ui.label(egui::RichText::new(label(
-                "Use an OpenAI API key to generate page illustrations. ChatGPT subscriptions and API billing are separate.",
-                "Sayfa görselleri için OpenAI API anahtarı kullanın. ChatGPT aboneliği ve API ücretlendirmesi ayrıdır."
+                "Choose an image provider and enter its API key. API billing is separate from chat subscriptions.",
+                "Bir görsel sağlayıcısı seçin ve API anahtarını girin. API ücretlendirmesi sohbet aboneliklerinden ayrıdır."
             )).color(CREAM));
-            ui.label(label("Re-imagine sends the full page text to OpenAI and may incur API charges.",
-                "Yeniden hayal et, sayfanın tüm metnini OpenAI'a gönderir ve API ücreti doğurabilir."));
-            ui.hyperlink_to(label("Create an API key ↗", "API anahtarı oluştur ↗"), "https://platform.openai.com/api-keys");
+            ui.horizontal(|ui| {
+                ui.label(label("Provider", "Sağlayıcı"));
+                let previous = self.provider;
+                egui::ComboBox::from_id_salt("ai_provider")
+                    .selected_text(self.provider.name()).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.provider, Provider::OpenAi, "OpenAI");
+                        ui.selectable_value(&mut self.provider, Provider::Gemini, "Gemini");
+                    });
+                if previous != self.provider { self.input.clear(); }
+            });
+            ui.horizontal(|ui| {
+                ui.label(label("Image model", "Görsel modeli"));
+                self.model_ui(ui);
+            });
+            ui.label(label("Re-imagine sends the full page text and book title to the selected provider. API charges may apply.",
+                "Yeniden hayal et, tüm sayfa metnini ve kitap adını seçilen sağlayıcıya gönderir. API ücreti doğabilir."));
+            let url = match self.provider {
+                Provider::OpenAi => "https://platform.openai.com/api-keys",
+                Provider::Gemini => "https://aistudio.google.com/apikey",
+            };
+            ui.hyperlink_to(label("Create an API key ↗", "API anahtarı oluştur ↗"), url);
             ui.add_space(8.0);
-            ui.add(egui::TextEdit::singleline(&mut self.input).password(true).hint_text("OpenAI API key"));
-            ui.label(egui::RichText::new(label("Kept in memory for this session only.", "Yalnızca bu oturum boyunca bellekte tutulur.")).color(MUTED));
+            ui.add(egui::TextEdit::singleline(&mut self.input).password(true)
+                .hint_text(format!("{} API key", self.provider.name())));
+            ui.label(egui::RichText::new(if self.connected() {
+                label("Key available for this session.", "Bu oturum için anahtar mevcut.")
+            } else {
+                label("Entered keys are kept in memory for this session.", "Girilen anahtarlar bu oturum boyunca bellekte tutulur.")
+            }).color(MUTED));
             ui.horizontal(|ui| {
                 if ui.button(label("Cancel", "İptal")).clicked() { close = true; }
-                if ui.add_enabled(!self.input.trim().is_empty(), egui::Button::new(label("Connect", "Bağlan"))).clicked() {
-                    self.key = self.input.trim().to_owned();
-                    self.input.clear();
-                    connected = true;
+                if ui.add_enabled(self.connected() || !self.input.trim().is_empty(),
+                    egui::Button::new(label("Connect / Done", "Bağlan / Bitti"))).clicked()
+                {
+                    if !self.input.trim().is_empty() {
+                        self.keys[self.provider.index()] = self.input.trim().to_owned();
+                    }
+                    ready = true;
                     close = true;
                 }
                 if self.connected() && ui.button(label("Disconnect", "Bağlantıyı kes")).clicked() {
-                    self.key.clear();
-                    self.input.clear();
+                    self.keys[self.provider.index()].clear();
                     close = true;
                 }
             });
@@ -83,43 +178,61 @@ impl Connection {
             close = true;
         }
         if close {
-            diagnostics::event(if connected {
-                "OpenAI connection dialog completed"
+            diagnostics::event(if ready {
+                "AI connection selected"
             } else {
-                "OpenAI connection dialog closed"
+                "AI connection dialog closed"
             });
             self.show_prompt = false;
             self.input.clear();
         }
-        connected
+        ready
     }
 }
 
-/// Generate and persist one page image. Called on a worker thread after a user click.
-pub fn generate(key: &str, page: &str, destination: &Path) -> Result<(), String> {
+/// Generate and persist one page image on a worker thread.
+pub fn generate(
+    config: &RequestConfig,
+    book_title: &str,
+    page: &str,
+    destination: &Path,
+) -> Result<(), String> {
     let prompt = format!(
-        "Create a cinematic, landscape-format illustration for the following book page. Depict the scene described, with no lettering or captions. Compose for use as a full-screen reading background.\n\n{page}"
+        "Create a cinematic, landscape-format illustration for the following book page. Depict the scene described, with no lettering or captions. Compose for use as a full-screen reading background.\n\nBook title: {book_title}\n\nPage text:\n{page}"
     );
-    if prompt.chars().count() > 32000 {
-        return Err("Page exceeds the image API prompt limit.".into());
+    if config.provider == Provider::OpenAi && prompt.chars().count() > 32000 {
+        return Err("Page exceeds the OpenAI image API prompt limit.".into());
     }
-    let body =
-        json!({"model": "gpt-image-2.6-flare", "prompt": prompt, "size": "1536x1024", "n": 1});
-    let config = ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(std::time::Duration::from_secs(300)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    if config.key.is_empty() {
+        return Err("No API key configured for the selected provider.".into());
+    }
+    let agent = ureq::Agent::new_with_config(
+        ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(300)))
+            .build(),
+    );
     diagnostics::event(&format!(
-        "Sending image request: model=gpt-image-2.6-flare, page_chars={}",
+        "Sending image request: provider={}, model={}, page_chars={}",
+        config.provider.name(),
+        config.model,
         page.chars().count()
     ));
-    let mut response = agent
-        .post("https://api.openai.com/v1/images/generations")
-        .header("Authorization", &format!("Bearer {key}"))
-        .header("Content-Type", "application/json")
-        .send(body.to_string())
-        .map_err(|e| format!("OpenAI transport failed: {e}"))?;
+    let mut response = match config.provider {
+        Provider::OpenAi => agent.post("https://api.openai.com/v1/images/generations")
+            .header("Authorization", &format!("Bearer {}", config.key))
+            .header("Content-Type", "application/json")
+            .send(json!({"model": config.model, "prompt": prompt, "size": "1536x1024", "n": 1}).to_string()),
+        Provider::Gemini => agent.post("https://generativelanguage.googleapis.com/v1beta/interactions")
+            .header("x-goog-api-key", &config.key)
+            .header("Api-Revision", "2026-05-20")
+            .header("Content-Type", "application/json")
+            .send(json!({
+                "model": config.model,
+                "input": [{"type": "text", "text": prompt}],
+                "response_format": {"type": "image", "mime_type": "image/png", "aspect_ratio": "16:9", "image_size": "1K"}
+            }).to_string()),
+    }.map_err(|e| format!("{} transport failed: {e}", config.provider.name()))?;
     let status = response.status().as_u16();
     let request_id = response
         .headers()
@@ -128,7 +241,8 @@ pub fn generate(key: &str, page: &str, destination: &Path) -> Result<(), String>
         .map(safe_label)
         .unwrap_or_else(|| "unavailable".into());
     diagnostics::event(&format!(
-        "OpenAI response: HTTP {status}, request_id={request_id}"
+        "{} response: HTTP {status}, request_id={request_id}",
+        config.provider.name()
     ));
     if !(200..300).contains(&status) {
         let body = response
@@ -140,15 +254,22 @@ pub fn generate(key: &str, page: &str, destination: &Path) -> Result<(), String>
         let value: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
         let code = value["error"]["code"]
             .as_str()
+            .or_else(|| value["error"]["status"].as_str())
             .map(safe_label)
             .unwrap_or_else(|| "unknown".into());
         let advice = match status {
-            401 => "Check the API key in OpenAI settings.",
+            401 | 400 if config.provider == Provider::Gemini => {
+                "Check the API key and model settings."
+            }
+            401 => "Check the API key in AI settings.",
             403 => "Check project access to the image model.",
             429 => "Check API billing, quota, or rate limits.",
-            _ => "Check the request ID in the debug log.",
+            _ => "Check the debug log and provider settings.",
         };
-        return Err(format!("OpenAI HTTP {status} ({code}). {advice}"));
+        return Err(format!(
+            "{} HTTP {status} ({code}). {advice}",
+            config.provider.name()
+        ));
     }
     let text = response
         .body_mut()
@@ -158,9 +279,11 @@ pub fn generate(key: &str, page: &str, destination: &Path) -> Result<(), String>
         .map_err(|e| format!("Reading image response failed: {e}"))?;
     let value: Value =
         serde_json::from_str(&text).map_err(|e| format!("Invalid image response JSON: {e}"))?;
-    let encoded = value["data"][0]["b64_json"]
-        .as_str()
-        .ok_or("OpenAI returned no image")?;
+    let encoded = match config.provider {
+        Provider::OpenAi => value["data"][0]["b64_json"].as_str(),
+        Provider::Gemini => gemini_image(&value),
+    }
+    .ok_or("Provider returned no image. Check model availability and the debug log.")?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded)
         .map_err(|e| format!("Image base64 decode failed: {e}"))?;
@@ -173,10 +296,40 @@ pub fn generate(key: &str, page: &str, destination: &Path) -> Result<(), String>
     std::fs::rename(temp, destination).map_err(|e| format!("Moving PNG into place failed: {e}"))
 }
 
+fn gemini_image(value: &Value) -> Option<&str> {
+    value["steps"]
+        .as_array()
+        .and_then(|steps| {
+            steps
+                .iter()
+                .rev()
+                .filter(|step| step["type"] == "model_output")
+                .filter_map(|step| step["content"].as_array())
+                .flatten()
+                .rev()
+                .find(|block| block["type"] == "image" && block["data"].is_string())
+                .and_then(|block| block["data"].as_str())
+        })
+        .or_else(|| value["output_image"]["data"].as_str())
+}
+
 fn safe_label(value: &str) -> String {
     value
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
         .take(80)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_last_gemini_image() {
+        let response = json!({"steps": [{"type": "model_output", "content": [
+            {"type": "text", "text": "done"}, {"type": "image", "data": "YWJj"}
+        ]}]});
+        assert_eq!(gemini_image(&response), Some("YWJj"));
+    }
 }

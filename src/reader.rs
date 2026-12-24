@@ -66,10 +66,11 @@ pub struct ReaderView {
     saved_page: Option<usize>,
     texture: Option<egui::TextureHandle>,
     texture_page: Option<usize>,
-    generation: Option<(usize, Receiver<Result<(), String>>)>,
+    generation: Option<(usize, Receiver<Result<(), String>>, std::time::Instant)>,
     generate_after_connect: bool,
     status: Option<String>,
     debug_open: bool,
+    image_only: bool,
 }
 
 impl ReaderView {
@@ -104,6 +105,7 @@ impl ReaderView {
             generate_after_connect: false,
             status,
             debug_open: false,
+            image_only: false,
         }
     }
 
@@ -127,12 +129,13 @@ impl ReaderView {
             return;
         }
         let destination = store.image_path(self.page);
-        let key = connection.key();
+        let book_title = store.title.clone();
+        let config = connection.request();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let start = std::time::Instant::now();
             crate::diagnostics::event("Image worker started");
-            let result = ai::generate(&key, &page, &destination);
+            let result = ai::generate(&config, &book_title, &page, &destination);
             match &result {
                 Ok(()) => crate::diagnostics::event(&format!(
                     "Image saved in {:.1}s",
@@ -145,12 +148,12 @@ impl ReaderView {
             }
             let _ = sender.send(result);
         });
-        self.generation = Some((self.page, receiver));
+        self.generation = Some((self.page, receiver, std::time::Instant::now()));
         self.status = None;
     }
 
     fn update_image(&mut self, ui: &Ui) {
-        if let Some((page, receiver)) = &self.generation {
+        if let Some((page, receiver, _)) = &self.generation {
             let page = *page;
             match receiver.try_recv() {
                 Ok(result) => {
@@ -215,6 +218,10 @@ impl ReaderView {
             }
         }
         self.update_image(ui);
+        // Disable the entire reader UI while the worker owns a generation request.
+        if self.generation.is_some() {
+            ui.disable();
+        }
         if let Some(texture) = &self.texture {
             let size = texture.resolution_vec2();
             let scale = (screen.width() / size.x).max(screen.height() / size.y);
@@ -225,8 +232,10 @@ impl ReaderView {
                 Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
                 egui::Color32::WHITE,
             );
-            ui.painter_at(screen)
-                .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(55));
+            if !self.image_only {
+                ui.painter_at(screen)
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(55));
+            }
         }
         if self.content.is_some() && self.saved_page != Some(self.page) {
             if let Some(store) = &self.store {
@@ -238,6 +247,33 @@ impl ReaderView {
         }
         let tr = lang == Lang::Tr;
         let label = |en: &'static str, turkish: &'static str| if tr { turkish } else { en };
+        if self.texture.is_none() {
+            self.image_only = false;
+        }
+        if self.image_only {
+            let mut show_reader = ui.input(|i| i.key_pressed(Key::Escape));
+            egui::Area::new(egui::Id::unique("show_reader_overlay"))
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::RIGHT_TOP, vec2(-24.0, 24.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::new()
+                        .fill(DARK)
+                        .corner_radius(12)
+                        .inner_margin(8)
+                        .show(ui, |ui| {
+                            if ui
+                                .button(label("Show reader · Esc", "Okuyucuyu göster · Esc"))
+                                .clicked()
+                            {
+                                show_reader = true;
+                            }
+                        });
+                });
+            if show_reader {
+                self.image_only = false;
+            }
+            return false;
+        }
         let header = Rect::from_min_max(
             screen.min + vec2(36.0, 24.0),
             pos2(screen.right() - 36.0, screen.top() + 65.0),
@@ -251,13 +287,16 @@ impl ReaderView {
                     egui::Label::new(RichText::new(title).font(book(23.0)).color(CREAM)).truncate(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    let text = if connection.connected() {
-                        label("OpenAI settings", "OpenAI ayarları")
-                    } else {
-                        label("Connect OpenAI", "OpenAI'a bağlan")
-                    };
-                    if self.content.is_some() && text_button(ui, text, AMBER).clicked() {
-                        crate::diagnostics::event("OpenAI connection settings opened");
+                    if self.texture.is_some()
+                        && self.generation.is_none()
+                        && text_button(ui, label("Show image", "Görseli göster"), AMBER).clicked()
+                    {
+                        self.image_only = true;
+                    }
+                    if self.content.is_some()
+                        && text_button(ui, label("AI settings", "Yapay zekâ ayarları"), AMBER)
+                            .clicked()
+                    {
                         connection.prompt();
                     }
                     if text_button(ui, label("Debug log", "Hata günlüğü"), AMBER).clicked() {
@@ -290,7 +329,7 @@ impl ReaderView {
             return back;
         };
         let count = content.pages.len();
-        let (previous, next) = if connection.prompt_open() {
+        let (previous, next) = if connection.prompt_open() || self.generation.is_some() {
             (false, false)
         } else {
             ui.input(|i| {
@@ -358,6 +397,10 @@ impl ReaderView {
                 {
                     self.page = (self.page + 1).min(count - 1);
                 }
+                if connection.connected() {
+                    ui.label(RichText::new(connection.provider().name()).color(AMBER));
+                    connection.model_ui(ui);
+                }
                 if ui
                     .add_enabled(
                         self.generation.is_none(),
@@ -374,9 +417,7 @@ impl ReaderView {
                         self.generate(connection);
                     } else {
                         self.generate_after_connect = true;
-                        crate::diagnostics::event(
-                            "Waiting for OpenAI API key in connection dialog",
-                        );
+                        crate::diagnostics::event("Waiting for selected image provider connection");
                         connection.prompt();
                     }
                 }
@@ -384,13 +425,48 @@ impl ReaderView {
         });
         let connected = connection.ui(ui.ctx(), lang);
         if connected {
-            crate::diagnostics::event("OpenAI API key entered for this session");
+            crate::diagnostics::event("Image provider selected for this session");
         }
         if connected && self.generate_after_connect && self.generation.is_none() {
             self.generate(connection);
         }
         if !connection.prompt_open() {
             self.generate_after_connect = false;
+        }
+        if let Some((_, _, started)) = &self.generation {
+            // The modal consumes pointer input and deliberately has no dismiss action.
+            egui::Modal::new(egui::Id::unique("image_generation_loading"))
+                .backdrop_color(egui::Color32::from_black_alpha(185))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width(360.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(12.0);
+                        ui.add(egui::Spinner::new().size(42.0).color(AMBER));
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new(label(
+                                "Re-imagining this page",
+                                "Bu sayfa yeniden hayal ediliyor",
+                            ))
+                            .font(book(22.0))
+                            .color(CREAM),
+                        );
+                        ui.label(
+                            RichText::new(label(
+                                "Please wait while the image is generated and saved.",
+                                "Görsel oluşturulup kaydedilirken lütfen bekleyin.",
+                            ))
+                            .color(MUTED),
+                        );
+                        ui.label(
+                            RichText::new(format!("{:.0}s", started.elapsed().as_secs_f64()))
+                                .color(AMBER),
+                        );
+                        ui.add_space(12.0);
+                    });
+                });
+            ui.ctx().request_repaint();
+            return false;
         }
         crate::diagnostics::ui(ui.ctx(), &mut self.debug_open, lang);
         back
