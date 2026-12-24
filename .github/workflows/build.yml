@@ -1,0 +1,35 @@
+name: Build WonderFolio
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: WonderFolio
+          - os: windows-latest
+            binary: WonderFolio.exe
+          - os: macos-latest
+            binary: WonderFolio
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+
+      - name: Build
+        run: cargo +stable build --release --locked
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: WonderFolio-${{ matrix.os }}
+          path: target/release/${{ matrix.binary }}
+          if-no-files-found: error

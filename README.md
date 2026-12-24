@@ -1,8 +1,51 @@
 # WonderFolio
 
-A desktop book reader built with Rust and egui.
+I created this app to enrich readers’ imaginations and bring science-fiction stories to life through visual storytelling.
 
-## Reading and illustrations
+As a passionate fan of science fiction, I have always believed that reading a book should be an immersive experience. However, when reading a novel that has already been adapted into a movie, I often find myself feeling that something is missing. The images and interpretations presented on screen can sometimes limit the reader’s own imagination rather than expand it.
+
+That feeling inspired this idea: **What if readers could experience the story visually while still allowing their imagination to lead the way?**
+
+This app was born from that vision—to bridge the gap between reading and visual storytelling, helping readers explore the worlds, characters, and events of their favorite books in a more immersive way.
+
+## FUTURE Plannings 
+Give reader a chance to change Image Generation Results by providing supportive words like time, place, design of environment or character lookings by dropdown selections.
+
+
+## Setup Guide
+1) This setup contains two parts data folder placement and an apps executable file.
+
+I am placing my test data folder. put this under 
+https://mega.nz/file/1ecBzLTT#MP_Tk4JnVbMiHZnUwr_IEWtv6BGdAT4tIej6lEvPR8U
+
+.
+- Linux: ~/.local/share/WonderFolio/
+- Windows: %LOCALAPPDATA%\WonderFolio\
+- macOS: ~/Library/Application Support/WonderFolio/
+It contains books, saved pages, and generated images.
+
+2) Run your app and login.
+
+login: test@test.com
+Password: test
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 Open a PDF, EPUB, or TXT file from the upload screen. Imported books are copied into the app data folder and appear under **My books**, even if the original files are moved or deleted. Use the page controls or arrow keys to navigate. **Re-imagine** sends the book title and current page's full extracted text to the selected image provider and saves the resulting illustration as that page's background. Click it again to replace the illustration.
 
