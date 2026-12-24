@@ -12,6 +12,9 @@ This app was born from that vision—to bridge the gap between reading and visua
 Give reader a chance to change Image Generation Results by providing supportive words like time, place, design of environment or character lookings by dropdown selections.
 
 
+WebDemo: https://atacancolbekler.github.io/WonderFolio/
+You need at least one ChatGPT API key to re-imagine the pharagraph.s
+
 ## Setup Guide
 1) This setup contains two parts data folder placement and an apps executable file.
 
