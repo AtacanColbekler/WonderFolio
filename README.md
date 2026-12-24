@@ -60,3 +60,33 @@ Scanned PDF pages without selectable text require OCR before they can be illustr
 In the reader, select **Debug log** at the top. Copy the recent log or its path and share it when reporting a problem. The log records click, connection, HTTP status, request ID, and image-save stages. It excludes API keys and page text.
 
 On Linux, you can also run `tail -f ~/.local/share/WonderFolio/reader.log` while using the app. If `XDG_DATA_HOME` or `WONDERFOLIO_DATA_DIR` is set, use the path shown in the log window instead. Messages also appear in the terminal when launching with `cargo run`.
+
+## Browser app
+
+The web version lives in `web/` and builds independently of the Rust desktop app. It supports PDF, EPUB and TXT reading, page illustrations, OpenAI/Gemini model selection, image-only view, and a blocking generation indicator.
+
+### Run locally
+
+Install Node.js 24 and pnpm 11, then from the repository root run
+
+```bash
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web dev
+```
+
+Open the localhost address printed by Vite. To produce a static build, run
+
+```bash
+pnpm --dir web build
+```
+
+The output is in `web/dist/`. Serve that directory over HTTPS (or localhost for development). Browser books, progress, and images are stored in IndexedDB for the site. Use **Export backup** and **Restore backup** on the bookshelf to move them between browsers or computers. Desktop and browser storage formats are separate. API keys remain in memory for the current tab and are never included in backups.
+
+### Publish with GitHub Pages
+
+1. Push this repository, including `web/` and `.github/workflows/web.yml`, to GitHub.
+2. In the repository, open **Settings → Pages → Build and deployment** and choose **GitHub Actions** as the source.
+3. Open **Actions → Publish WonderFolio Web → Run workflow**. The workflow also runs on relevant pushes to `main`.
+4. Open the deployment URL shown in the workflow or Pages settings.
+
+The browser sends the selected page text and book title directly to the chosen AI provider when the user requests an illustration. Each user supplies their own API key and may incur provider charges. Provider access and browser CORS policies must allow the request.
