@@ -11,6 +11,8 @@ use eframe::egui::{
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use crate::ai::{self, Connection};
+use crate::reading_store::BookStore;
 use crate::{AMBER, CREAM, DARK, ERROR, Lang, MUTED, book, text_button};
 
 #[derive(Debug)]
@@ -60,27 +62,144 @@ pub struct ReaderView {
     content: Option<BookText>,
     error: Option<String>,
     page: usize,
+    store: Option<BookStore>,
+    saved_page: Option<usize>,
+    texture: Option<egui::TextureHandle>,
+    texture_page: Option<usize>,
+    generation: Option<(usize, Receiver<Result<(), String>>)>,
+    generate_after_connect: bool,
+    status: Option<String>,
+    debug_open: bool,
 }
 
 impl ReaderView {
-    pub fn open(path: &Path) -> Self {
-        let path = path.to_owned();
+    pub fn open(path: &Path, title: &str) -> Self {
+        let store_result = BookStore::open(path, title);
+        let (store, status) = match store_result {
+            Ok(store) => (Some(store), None),
+            Err(error) => (
+                None,
+                Some(format!("Couldn't save reading progress: {error}")),
+            ),
+        };
+        let source = store
+            .as_ref()
+            .map(|s| s.source.clone())
+            .unwrap_or_else(|| path.to_owned());
+        let page = store.as_ref().map(BookStore::position).unwrap_or(0);
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sender.send(BookText::load(&path));
+            let _ = sender.send(BookText::load(&source));
         });
         Self {
             receiver: Some(receiver),
             content: None,
             error: None,
-            page: 0,
+            page,
+            store,
+            saved_page: None,
+            texture: None,
+            texture_page: None,
+            generation: None,
+            generate_after_connect: false,
+            status,
+            debug_open: false,
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, screen: Rect, lang: Lang, title: &str) -> bool {
+    fn generate(&mut self, connection: &Connection) {
+        crate::diagnostics::event(&format!(
+            "Generate requested: page={}, storage={}",
+            self.page + 1,
+            self.store.is_some()
+        ));
+        let Some(store) = &self.store else {
+            crate::diagnostics::event("Image generation blocked: local storage unavailable");
+            self.status = Some("Local storage is required to save images.".into());
+            return;
+        };
+        let Some(content) = &self.content else {
+            return;
+        };
+        let page = content.pages[self.page].clone();
+        if page.trim().is_empty() {
+            self.status = Some("This page has no text to illustrate.".into());
+            return;
+        }
+        let destination = store.image_path(self.page);
+        let key = connection.key();
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            let start = std::time::Instant::now();
+            crate::diagnostics::event("Image worker started");
+            let result = ai::generate(&key, &page, &destination);
+            match &result {
+                Ok(()) => crate::diagnostics::event(&format!(
+                    "Image saved in {:.1}s",
+                    start.elapsed().as_secs_f64()
+                )),
+                Err(error) => crate::diagnostics::event(&format!(
+                    "Image generation failed after {:.1}s: {error}",
+                    start.elapsed().as_secs_f64()
+                )),
+            }
+            let _ = sender.send(result);
+        });
+        self.generation = Some((self.page, receiver));
+        self.status = None;
+    }
+
+    fn update_image(&mut self, ui: &Ui) {
+        if let Some((page, receiver)) = &self.generation {
+            let page = *page;
+            match receiver.try_recv() {
+                Ok(result) => {
+                    match result {
+                        Ok(()) => {
+                            self.status = Some(format!("Image saved for page {}.", page + 1));
+                            if self.page == page {
+                                self.texture_page = None;
+                            }
+                        }
+                        Err(error) => self.status = Some(error),
+                    }
+                    self.generation = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint(),
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    crate::diagnostics::event("Image worker disconnected unexpectedly");
+                    self.status = Some("Image generation stopped. Check the debug log.".into());
+                    self.generation = None;
+                }
+            }
+        }
+        if self.texture_page != Some(self.page) {
+            self.texture = self.store.as_ref().and_then(|store| {
+                let bytes = std::fs::read(store.image_path(self.page)).ok()?;
+                let image = image::load_from_memory(&bytes).ok()?.into_rgba8();
+                let size = [image.width() as usize, image.height() as usize];
+                Some(ui.ctx().load_texture(
+                    format!("page-background-{}", self.page),
+                    egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()),
+                    egui::TextureOptions::LINEAR,
+                ))
+            });
+            self.texture_page = Some(self.page);
+        }
+    }
+
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        screen: Rect,
+        lang: Lang,
+        title: &str,
+        connection: &mut Connection,
+    ) -> bool {
         if let Some(receiver) = &self.receiver {
             match receiver.try_recv() {
                 Ok(Ok(content)) => {
+                    self.page = self.page.min(content.pages.len() - 1);
                     self.content = Some(content);
                     self.receiver = None;
                 }
@@ -94,6 +213,28 @@ impl ReaderView {
                     self.receiver = None;
                 }
             }
+        }
+        self.update_image(ui);
+        if let Some(texture) = &self.texture {
+            let size = texture.resolution_vec2();
+            let scale = (screen.width() / size.x).max(screen.height() / size.y);
+            let rect = Rect::from_center_size(screen.center(), size * scale);
+            ui.painter_at(screen).image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(egui::Pos2::ZERO, pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            ui.painter_at(screen)
+                .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(55));
+        }
+        if self.content.is_some() && self.saved_page != Some(self.page) {
+            if let Some(store) = &self.store {
+                if let Err(error) = store.save_position(self.page) {
+                    self.status = Some(format!("Couldn't save reading progress: {error}"));
+                }
+            }
+            self.saved_page = Some(self.page);
         }
         let tr = lang == Lang::Tr;
         let label = |en: &'static str, turkish: &'static str| if tr { turkish } else { en };
@@ -109,6 +250,20 @@ impl ReaderView {
                 ui.add(
                     egui::Label::new(RichText::new(title).font(book(23.0)).color(CREAM)).truncate(),
                 );
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    let text = if connection.connected() {
+                        label("OpenAI settings", "OpenAI ayarları")
+                    } else {
+                        label("Connect OpenAI", "OpenAI'a bağlan")
+                    };
+                    if self.content.is_some() && text_button(ui, text, AMBER).clicked() {
+                        crate::diagnostics::event("OpenAI connection settings opened");
+                        connection.prompt();
+                    }
+                    if text_button(ui, label("Debug log", "Hata günlüğü"), AMBER).clicked() {
+                        self.debug_open = !self.debug_open;
+                    }
+                });
             });
         });
         let Some(content) = &self.content else {
@@ -131,15 +286,20 @@ impl ReaderView {
                 FontId::proportional(18.0),
                 if self.error.is_some() { ERROR } else { MUTED },
             );
+            crate::diagnostics::ui(ui.ctx(), &mut self.debug_open, lang);
             return back;
         };
         let count = content.pages.len();
-        let (previous, next) = ui.input(|i| {
-            (
-                i.key_pressed(Key::ArrowLeft),
-                i.key_pressed(Key::ArrowRight),
-            )
-        });
+        let (previous, next) = if connection.prompt_open() {
+            (false, false)
+        } else {
+            ui.input(|i| {
+                (
+                    i.key_pressed(Key::ArrowLeft),
+                    i.key_pressed(Key::ArrowRight),
+                )
+            })
+        };
         if previous {
             self.page = self.page.saturating_sub(1);
         }
@@ -153,11 +313,16 @@ impl ReaderView {
             pos2(screen.center().x + width / 2.0, screen.bottom() - 78.0),
         );
         ui.scope_builder(UiBuilder::new().max_rect(panel), |ui| {
-            Frame::new().fill(DARK).corner_radius(16).inner_margin(Margin::same(24)).show(ui, |ui| {
+            Frame::new().fill(if self.texture.is_some() { egui::Color32::from_rgba_unmultiplied(20, 13, 8, 205) } else { DARK }).corner_radius(16).inner_margin(Margin::same(24)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.set_height((panel.height() - 48.0).max(20.0));
                 egui::ScrollArea::vertical().id_salt(("book_page", self.page)).show(ui, |ui| {
                     ui.label(RichText::new(format!("{} {}", label("Page", "Sayfa"), self.page + 1)).size(14.0).color(AMBER));
+                    if self.generation.is_some() {
+                        ui.label(RichText::new(label("Generating image…", "Görsel oluşturuluyor…")).color(AMBER));
+                    } else if let Some(status) = &self.status {
+                        ui.label(RichText::new(status).color(AMBER));
+                    }
                     ui.add_space(16.0);
                     let text = &content.pages[self.page];
                     if text.trim().is_empty() {
@@ -193,8 +358,41 @@ impl ReaderView {
                 {
                     self.page = (self.page + 1).min(count - 1);
                 }
+                if ui
+                    .add_enabled(
+                        self.generation.is_none(),
+                        egui::Button::new(label("Re-imagine", "Yeniden hayal et")),
+                    )
+                    .clicked()
+                {
+                    crate::diagnostics::event(&format!(
+                        "Re-imagine clicked: page={}, key_present={}",
+                        self.page + 1,
+                        connection.connected()
+                    ));
+                    if self.store.is_none() || connection.connected() {
+                        self.generate(connection);
+                    } else {
+                        self.generate_after_connect = true;
+                        crate::diagnostics::event(
+                            "Waiting for OpenAI API key in connection dialog",
+                        );
+                        connection.prompt();
+                    }
+                }
             });
         });
+        let connected = connection.ui(ui.ctx(), lang);
+        if connected {
+            crate::diagnostics::event("OpenAI API key entered for this session");
+        }
+        if connected && self.generate_after_connect && self.generation.is_none() {
+            self.generate(connection);
+        }
+        if !connection.prompt_open() {
+            self.generate_after_connect = false;
+        }
+        crate::diagnostics::ui(ui.ctx(), &mut self.debug_open, lang);
         back
     }
 }

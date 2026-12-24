@@ -7,8 +7,10 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 
+use crate::ai::Connection;
 use crate::file_browser::{Action, FileBrowser};
 use crate::reader::ReaderView;
+use crate::reading_store::BookStore;
 use crate::{AMBER, APP_NAME, CREAM, ERROR, Lang, MUTED, book, primary_button, text_button};
 
 const EXTENSIONS: [&str; 3] = ["epub", "pdf", "txt"];
@@ -23,8 +25,6 @@ struct Texts {
     formats: &'static str,
     remove: &'static str,
     read: &'static str,
-    generate: &'static str,
-    not_ready: &'static str,
     bad_type: &'static str,
     unreadable: &'static str,
     empty: &'static str,
@@ -40,8 +40,6 @@ const TR: Texts = Texts {
     formats: "EPUB, PDF veya TXT",
     remove: "Kaldır",
     read: "Oku",
-    generate: "Görsel oluştur",
-    not_ready: "Görsel oluşturma henüz bağlanmadı.",
     bad_type: "Bu dosya türü desteklenmiyor. EPUB, PDF veya TXT seçin.",
     unreadable: "Dosya okunamadı.",
     empty: "Dosya boş.",
@@ -57,8 +55,6 @@ const EN: Texts = Texts {
     formats: "EPUB, PDF or TXT",
     remove: "Remove",
     read: "Read",
-    generate: "Create images",
-    not_ready: "Image creation isn't connected yet.",
     bad_type: "This file type isn't supported. Choose EPUB, PDF or TXT.",
     unreadable: "The file couldn't be read.",
     empty: "The file is empty.",
@@ -114,10 +110,23 @@ pub struct Library {
     error: Option<FileError>,
     reader: Option<ReaderView>,
     browser: Option<FileBrowser>,
-    generate_requested: bool,
+    connection: Connection,
 }
 
 impl Library {
+    /// Resume the last locally saved book after sign-in.
+    pub fn restore() -> Self {
+        let mut library = Self::default();
+        if let Some((path, title)) = BookStore::last_book() {
+            if let Ok(mut chosen) = Book::open(&path) {
+                chosen.name = title;
+                library.reader = Some(ReaderView::open(&chosen.path, &chosen.name));
+                library.selected = Some(chosen);
+            }
+        }
+        library
+    }
+
     /// Draws the page. Returns `true` when the user signs out.
     pub fn ui(&mut self, ui: &mut Ui, screen: Rect, lang: &mut Lang) -> bool {
         if let Some(reader) = &mut self.reader {
@@ -126,7 +135,7 @@ impl Library {
                 .as_ref()
                 .map(|b| b.name.as_str())
                 .unwrap_or("");
-            if reader.ui(ui, screen, *lang, title) {
+            if reader.ui(ui, screen, *lang, title, &mut self.connection) {
                 self.reader = None;
             }
             return false;
@@ -220,10 +229,9 @@ impl Library {
     fn select(&mut self, path: &Path) {
         match Book::open(path) {
             Ok(chosen) => {
-                self.reader = Some(ReaderView::open(&chosen.path));
+                self.reader = Some(ReaderView::open(&chosen.path, &chosen.name));
                 self.selected = Some(chosen);
                 self.error = None;
-                self.generate_requested = false;
             }
             Err(error) => self.error = Some(error),
         }
@@ -233,8 +241,6 @@ impl Library {
         let Some(chosen) = &self.selected else {
             return;
         };
-        let mut remove = false;
-        let mut read = false;
 
         Frame::new()
             .fill(Color32::from_black_alpha(190))
@@ -244,7 +250,7 @@ impl Library {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let size = (ui.available_width() - 310.0).max(80.0);
+                    let size = (ui.available_width() - 240.0).max(80.0);
                     ui.allocate_ui(vec2(size, 40.0), |ui| {
                         ui.set_width(size);
                         ui.vertical(|ui| {
@@ -256,26 +262,16 @@ impl Library {
                         });
                     });
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, t.generate) {
-                            self.generate_requested = true;
+                        if primary_button(ui, t.read) {
+                            self.reader = Some(ReaderView::open(&chosen.path, &chosen.name));
                         }
                         ui.add_space(8.0);
-                        read = text_button(ui, t.read, AMBER).clicked();
-                        ui.add_space(8.0);
-                        remove = text_button(ui, t.remove, MUTED).clicked();
+                        ui.add_enabled_ui(false, |ui| {
+                            text_button(ui, t.remove, MUTED);
+                        });
                     });
                 });
             });
-
-        if self.generate_requested {
-            ui.label(RichText::new(t.not_ready).color(MUTED));
-        }
-        if read {
-            self.reader = Some(ReaderView::open(&chosen.path));
-        }
-        if remove {
-            *self = Self::default();
-        }
     }
 }
 

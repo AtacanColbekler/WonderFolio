@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
+mod diagnostics;
 mod file_browser;
 mod library;
 mod reader;
+mod reading_store;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -111,6 +114,7 @@ enum LoginError {
 }
 
 fn main() -> eframe::Result {
+    diagnostics::event("Application started");
     let options = eframe::NativeOptions {
         // 16:9 like the picture, so it is barely cropped at the default size.
         viewport: ViewportBuilder::default()
@@ -261,6 +265,7 @@ impl LoginApp {
         if sign_out {
             self.signed_in = false;
             self.email.clear();
+            reading_store::BookStore::forget_last();
             self.library = library::Library::default();
             self.story_started = Instant::now();
         }
@@ -491,6 +496,7 @@ impl LoginApp {
         // Demo account, debug builds only: demo@example.com / password123
         if cfg!(debug_assertions) && self.email.trim() == "test@test.com" && self.password == "test"
         {
+            self.library = library::Library::restore();
             self.signed_in = true;
         } else {
             self.error = Some(LoginError::WrongLogin);
