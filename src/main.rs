@@ -493,9 +493,8 @@ impl LoginApp {
         }
 
         self.pending_since = None;
-        // Demo account, debug builds only: demo@example.com / password123
-        if cfg!(debug_assertions) && self.email.trim() == "test@test.com" && self.password == "test"
-        {
+        // Demo account available in development and release builds.
+        if self.email.trim() == "test@test.com" && self.password == "test" {
             self.library = library::Library::restore();
             self.signed_in = true;
         } else {
