@@ -32,3 +32,6 @@ It contains books, saved pages, and generated images.
 
 login: test@test.com
 Password: test
+
+
+## App is not in live state, so always backup your data!

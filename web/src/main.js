@@ -1,6 +1,6 @@
 import { extractPages } from './books.js';
 import { storage, bookId } from './storage.js';
-import { models, generateImage } from './providers.js';
+import { models, generateImage, releaseLocalModel } from './providers.js';
 import { exportBackup, importBackup } from './backup.js';
 import scene from '../../assets/scene.jpg';
 import './style.css';
@@ -8,9 +8,11 @@ import './style.css';
 const root = document.querySelector('#app');
 const state = {
   books: [], book: null, imageOnly: false, busy: '', error: '', notice: '',
-  provider: 'OpenAI', model: { OpenAI: 0, Gemini: 0 }, keys: { OpenAI: '', Gemini: '' },
+  provider: 'OpenAI', model: { OpenAI: 0, Gemini: 0, 'Meta Muse': 0, 'Local GPU': 0 },
+  keys: { OpenAI: '', Gemini: '', 'Meta Muse': '' },
   settings: false,
 };
+const approvedLocalModels = new Set();
 let backgroundUrl;
 document.documentElement.style.setProperty('--scene', `url("${scene}")`);
 
@@ -78,15 +80,24 @@ async function goPage(page) {
 }
 async function reimagine() {
   if (state.busy || !state.book) return;
-  if (!state.keys[state.provider]) { state.settings = true; render(); return; }
+  if (state.provider !== 'Local GPU' && !state.keys[state.provider]) { state.settings = true; render(); return; }
+  const model = models[state.provider][state.model[state.provider]][1];
+  if (state.provider === 'Local GPU' && !approvedLocalModels.has(model)) {
+    if (!confirm('Local generation downloads several GB of model files on first use and uses your GPU. Continue?')) return;
+    approvedLocalModels.add(model);
+  }
   const book = state.book;
   const page = book.pages[book.page];
   if (!page.trim()) { report(new Error('This page has no selectable text. Scanned PDFs need OCR.')); return; }
   state.busy = 'Re-imagining this page…'; state.error = ''; state.notice = ''; render();
   try {
     const image = await generateImage({
-      provider: state.provider, model: models[state.provider][state.model[state.provider]][1],
+      provider: state.provider, model,
       key: state.keys[state.provider], title: book.title, page,
+      progress: message => {
+        const label = document.querySelector('.busy-label');
+        if (label) label.textContent = message;
+      },
     });
     const updated = { ...book, images: { ...book.images, [book.page]: image } };
     await storage.save(updated);
@@ -100,7 +111,7 @@ async function reimagine() {
 function settingsDialog() {
   const dialog = element('dialog', null, 'settings-dialog');
   dialog.append(element('h2', 'AI settings'));
-  dialog.append(element('p', 'Choose a provider and enter an API key. Requests send the book title and full page text to that provider and may incur charges.', 'muted'));
+  dialog.append(element('p', 'Cloud providers receive the book title and page text and may incur charges. Local GPU generates on this device after downloading model files.', 'muted'));
   const provider = element('select');
   for (const name of Object.keys(models)) provider.add(new Option(name, name));
   provider.value = state.provider;
@@ -109,23 +120,43 @@ function settingsDialog() {
   function update() {
     model.replaceChildren(...models[state.provider].map(([label], i) => new Option(label, String(i))));
     model.value = String(state.model[state.provider]);
-    key.value = state.keys[state.provider];
+    const local = state.provider === 'Local GPU';
+    key.value = state.keys[state.provider] || '';
     key.placeholder = `${state.provider} API key`;
-    link.href = state.provider === 'OpenAI' ? 'https://platform.openai.com/api-keys' : 'https://aistudio.google.com/apikey';
+    keyField.hidden = local;
+    link.hidden = local;
+    disconnect.hidden = local;
+    unload.hidden = !local;
+    keyNote.textContent = local ? 'Requires WebGPU and several GB of storage. No API key needed.' : 'Keys are kept in memory for this tab only.';
+    if (!local) link.href = {
+      OpenAI: 'https://platform.openai.com/api-keys',
+      Gemini: 'https://aistudio.google.com/apikey',
+      'Meta Muse': 'https://dev.meta.ai/',
+    }[state.provider];
   }
   const link = element('a', 'Create API key ↗'); link.target = '_blank'; link.rel = 'noopener noreferrer';
   const field = (label, control) => { const wrap = element('label', label); wrap.append(control); return wrap; };
   provider.onchange = () => {
-    state.keys[state.provider] = key.value.trim();
+    if (state.provider !== 'Local GPU') state.keys[state.provider] = key.value.trim();
     state.provider = provider.value; update();
   };
   model.onchange = () => { state.model[state.provider] = Number(model.value); };
-  dialog.append(field('Provider', provider), field('Image model', model), field('API key', key), link,
-    element('p', 'Keys are kept in memory for this tab only.', 'muted small'));
+  const keyField = field('API key', key);
+  const keyNote = element('p', '', 'muted small');
   const actions = element('div', null, 'actions');
-  actions.append(button('Disconnect', () => { key.value = ''; state.keys[state.provider] = ''; }, 'secondary'),
+  const disconnect = button('Disconnect', () => { key.value = ''; state.keys[state.provider] = ''; }, 'secondary');
+  const unload = button('Release GPU memory', async () => {
+    try {
+      await releaseLocalModel();
+      keyNote.textContent = 'GPU memory released. Cached model files may remain on this device.';
+    } catch (error) {
+      keyNote.textContent = error.message;
+    }
+  }, 'secondary');
+  dialog.append(field('Provider', provider), field('Image model', model), keyField, link, keyNote);
+  actions.append(disconnect, unload,
     button('Done', () => {
-      state.keys[state.provider] = key.value.trim(); state.settings = false;
+      if (state.provider !== 'Local GPU') state.keys[state.provider] = key.value.trim(); state.settings = false;
       dialog.close(); render();
     }, 'primary'));
   dialog.append(actions);
@@ -224,7 +255,7 @@ function reader() {
   const next = button('Next →', () => goPage(book.page + 1), 'secondary');
   next.disabled ||= book.page + 1 >= book.pages.length;
   footer.append(previous, element('span', `${book.page + 1} / ${book.pages.length}`, 'muted'), next);
-  if (state.keys[state.provider]) {
+  if (state.provider === 'Local GPU' || state.keys[state.provider]) {
     const select = element('select');
     models[state.provider].forEach(([label], i) => select.add(new Option(label, String(i))));
     select.value = String(state.model[state.provider]);

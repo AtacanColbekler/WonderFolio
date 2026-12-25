@@ -12,6 +12,8 @@ use crate::{CREAM, Lang, MUTED, diagnostics};
 pub enum Provider {
     OpenAi,
     Gemini,
+    Local,
+    Meta,
 }
 
 impl Provider {
@@ -19,6 +21,8 @@ impl Provider {
         match self {
             Self::OpenAi => 0,
             Self::Gemini => 1,
+            Self::Local => 2,
+            Self::Meta => 3,
         }
     }
 
@@ -26,6 +30,8 @@ impl Provider {
         match self {
             Self::OpenAi => "OpenAI",
             Self::Gemini => "Gemini",
+            Self::Local => "Local GPU",
+            Self::Meta => "Meta Muse",
         }
     }
 
@@ -40,6 +46,14 @@ impl Provider {
                 ("Nano Banana 2.1", "gemini-nano-banana-2.1"),
                 ("Nano Banana 2 Lite", "gemini-3.1-flash-lite-image"),
             ],
+            Self::Local => &[
+                ("SD Turbo Q4 · GPU auto", "auto"),
+                ("SD Turbo Q4 · CPU compatibility", "cpu"),
+            ],
+            Self::Meta => &[
+                ("Muse Image 2", "muse-image-2.0"),
+                ("Muse Image 1", "muse-image-1.0"),
+            ],
         }
     }
 }
@@ -52,8 +66,8 @@ pub struct RequestConfig {
 
 pub struct Connection {
     provider: Provider,
-    keys: [String; 2],
-    models: [usize; 2],
+    keys: [String; 4],
+    models: [usize; 4],
     input: String,
     show_prompt: bool,
 }
@@ -61,7 +75,7 @@ pub struct Connection {
 impl Default for Connection {
     fn default() -> Self {
         let env_key = |name| std::env::var(name).unwrap_or_default().trim().to_owned();
-        let keys = [env_key("OPENAI_API_KEY"), env_key("GEMINI_API_KEY")];
+        let keys = [env_key("OPENAI_API_KEY"), env_key("GEMINI_API_KEY"), String::new(), env_key("META_MODEL_API_KEY")];
         let provider = if keys[0].is_empty() && !keys[1].is_empty() {
             Provider::Gemini
         } else {
@@ -70,7 +84,7 @@ impl Default for Connection {
         Self {
             provider,
             keys,
-            models: [0, 0],
+            models: [0, 0, 0, 0],
             input: String::new(),
             show_prompt: false,
         }
@@ -125,8 +139,8 @@ impl Connection {
             ui.set_width(460.0);
             ui.heading(label("AI connections", "Yapay zekâ bağlantıları"));
             ui.label(egui::RichText::new(label(
-                "Choose an image provider and enter its API key. API billing is separate from chat subscriptions.",
-                "Bir görsel sağlayıcısı seçin ve API anahtarını girin. API ücretlendirmesi sohbet aboneliklerinden ayrıdır."
+                "Choose a cloud provider or generate images locally. Cloud API billing is separate from chat subscriptions.",
+                "Bir bulut sağlayıcısı seçin veya görselleri yerelde oluşturun. Bulut API ücretleri sohbet aboneliklerinden ayrıdır."
             )).color(CREAM));
             ui.horizontal(|ui| {
                 ui.label(label("Provider", "Sağlayıcı"));
@@ -135,6 +149,8 @@ impl Connection {
                     .selected_text(self.provider.name()).show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.provider, Provider::OpenAi, "OpenAI");
                         ui.selectable_value(&mut self.provider, Provider::Gemini, "Gemini");
+                        ui.selectable_value(&mut self.provider, Provider::Meta, "Meta Muse");
+                        ui.selectable_value(&mut self.provider, Provider::Local, "Local GPU");
                     });
                 if previous != self.provider { self.input.clear(); }
             });
@@ -142,11 +158,21 @@ impl Connection {
                 ui.label(label("Image model", "Görsel modeli"));
                 self.model_ui(ui);
             });
+            if self.provider == Provider::Local {
+                ui.label(label(
+                    "Runs on this computer using stable-diffusion.cpp. First use downloads the native runtime and about 1.85 GB of model weights. GPU support depends on the device; CPU generation can be slow.",
+                    "stable-diffusion.cpp ile bu bilgisayarda çalışır. İlk kullanımda yerel çalışma zamanı ve yaklaşık 1,85 GB model indirilir. GPU desteği cihaza bağlıdır; CPU yavaş olabilir."
+                ));
+                ui.hyperlink_to(label("SD Turbo model license and details ↗", "SD Turbo lisansı ve ayrıntıları ↗"),
+                    "https://huggingface.co/samoudi/sd-turbo-gguf");
+            } else {
             ui.label(label("Re-imagine sends the full page text and book title to the selected provider. API charges may apply.",
                 "Yeniden hayal et, tüm sayfa metnini ve kitap adını seçilen sağlayıcıya gönderir. API ücreti doğabilir."));
             let url = match self.provider {
                 Provider::OpenAi => "https://platform.openai.com/api-keys",
                 Provider::Gemini => "https://aistudio.google.com/apikey",
+                Provider::Meta => "https://dev.meta.ai/",
+                Provider::Local => unreachable!(),
             };
             ui.hyperlink_to(label("Create an API key ↗", "API anahtarı oluştur ↗"), url);
             ui.add_space(8.0);
@@ -157,12 +183,15 @@ impl Connection {
             } else {
                 label("Entered keys are kept in memory for this session.", "Girilen anahtarlar bu oturum boyunca bellekte tutulur.")
             }).color(MUTED));
+            }
             ui.horizontal(|ui| {
                 if ui.button(label("Cancel", "İptal")).clicked() { close = true; }
-                if ui.add_enabled(self.connected() || !self.input.trim().is_empty(),
+                if ui.add_enabled(self.provider == Provider::Local || self.connected() || !self.input.trim().is_empty(),
                     egui::Button::new(label("Connect / Done", "Bağlan / Bitti"))).clicked()
                 {
-                    if !self.input.trim().is_empty() {
+                    if self.provider == Provider::Local {
+                        self.keys[2] = "approved".into();
+                    } else if !self.input.trim().is_empty() {
                         self.keys[self.provider.index()] = self.input.trim().to_owned();
                     }
                     ready = true;
@@ -200,6 +229,12 @@ pub fn generate(
     let prompt = format!(
         "Create a cinematic, landscape-format illustration for the following book page. Depict the scene described, with no lettering or captions. Compose for use as a full-screen reading background.\n\nBook title: {book_title}\n\nPage text:\n{page}"
     );
+    if config.provider == Provider::Local {
+        if config.key.is_empty() {
+            return Err("Enable Local GPU in AI connections first.".into());
+        }
+        return crate::local_ai::generate(book_title, page, config.model, destination);
+    }
     if config.provider == Provider::OpenAi && prompt.chars().count() > 32000 {
         return Err("Page exceeds the OpenAI image API prompt limit.".into());
     }
@@ -232,6 +267,14 @@ pub fn generate(
                 "input": [{"type": "text", "text": prompt}],
                 "response_format": {"type": "image", "mime_type": "image/png", "aspect_ratio": "16:9", "image_size": "1K"}
             }).to_string()),
+        Provider::Meta => agent.post("https://api.meta.ai/v1/images/generations")
+            .header("Authorization", &format!("Bearer {}", config.key))
+            .header("Content-Type", "application/json")
+            .send(json!({
+                "model": config.model, "prompt": prompt, "size": "1280x720",
+                "n": 1, "output_format": "png", "response_format": "b64_json"
+            }).to_string()),
+        Provider::Local => unreachable!(),
     }.map_err(|e| format!("{} transport failed: {e}", config.provider.name()))?;
     let status = response.status().as_u16();
     let request_id = response
@@ -282,6 +325,8 @@ pub fn generate(
     let encoded = match config.provider {
         Provider::OpenAi => value["data"][0]["b64_json"].as_str(),
         Provider::Gemini => gemini_image(&value),
+        Provider::Meta => value["data"][0]["b64_json"].as_str(),
+        Provider::Local => unreachable!(),
     }
     .ok_or("Provider returned no image. Check model availability and the debug log.")?;
     let bytes = base64::engine::general_purpose::STANDARD

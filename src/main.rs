@@ -4,6 +4,7 @@ mod ai;
 mod diagnostics;
 mod file_browser;
 mod library;
+mod local_ai;
 mod reader;
 mod reading_store;
 

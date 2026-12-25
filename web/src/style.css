@@ -92,3 +92,4 @@ h1, h2, h3, p { margin: 0; }
 }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2s; } }
 .backup-actions { margin-bottom: 1rem; }
+.settings-dialog [hidden] { display: none; }

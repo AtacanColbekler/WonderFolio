@@ -9,6 +9,7 @@
     "preview": "vite preview --host 0.0.0.0"
   },
   "dependencies": {
+    "@huggingface/diffusers": "0.0.1-preview.2",
     "jszip": "^3.10.2",
     "pdfjs-dist": "^6.5.438"
   },
