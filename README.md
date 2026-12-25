@@ -21,13 +21,14 @@ An app places an AI-generated image in the background of the book page while the
 WebDemo: https://atacancolbekler.github.io/WonderFolio/ 
 
 
+## Desktop App
 .
 - Linux: ~/.local/share/WonderFolio/
 - Windows: %LOCALAPPDATA%\WonderFolio\
 - macOS: ~/Library/Application Support/WonderFolio/
 It contains books, saved pages, and generated images.
 
-1) Run your app and login.
+1) Run your exe and login.
 
 login: test@test.com
 Password: test
