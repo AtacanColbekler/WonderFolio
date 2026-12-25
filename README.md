@@ -15,18 +15,11 @@ This app was born from that vision—to bridge the gap between reading and visua
 
 ## What this app actually do?
 
-App place a AI generated image to background of the book page while reading text stays on the front. This method makes imagination of the scenes in the story way easier and fun.
+An app places an AI-generated image in the background of the book page while the reading text stays on the front. This method makes it much easier and more fun to imagine the scenes in the story.
 
+## Web Demo
+WebDemo: https://atacancolbekler.github.io/WonderFolio/ 
 
-## Setup Guide
-
-WebDemo: https://atacancolbekler.github.io/WonderFolio/
-You need at least one ChatGPT API key to re-imagine the pharagraph.
-
-1) This setup contains two parts data folder placement and an apps executable file.
-
-I am placing my test data folder. put this under 
-https://mega.nz/file/1ecBzLTT#MP_Tk4JnVbMiHZnUwr_IEWtv6BGdAT4tIej6lEvPR8U
 
 .
 - Linux: ~/.local/share/WonderFolio/
@@ -34,7 +27,7 @@ https://mega.nz/file/1ecBzLTT#MP_Tk4JnVbMiHZnUwr_IEWtv6BGdAT4tIej6lEvPR8U
 - macOS: ~/Library/Application Support/WonderFolio/
 It contains books, saved pages, and generated images.
 
-2) Run your app and login.
+1) Run your app and login.
 
 login: test@test.com
 Password: test
