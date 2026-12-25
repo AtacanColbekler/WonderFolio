@@ -1,4 +1,9 @@
-# WonderFolio
+<h1 align="center">WonderFolio</h1>
+<p align="center">
+  <img src="screenshot/image.png" alt="Alt text" width="400">
+</p>
+
+
 
 I created this app to enrich readers’ imaginations and bring science-fiction stories to life through visual storytelling.
 
@@ -8,14 +13,16 @@ That feeling inspired this idea: **What if readers could experience the story vi
 
 This app was born from that vision—to bridge the gap between reading and visual storytelling, helping readers explore the worlds, characters, and events of their favorite books in a more immersive way.
 
-## FUTURE Plannings 
-Give reader a chance to change Image Generation Results by providing supportive words like time, place, design of environment or character lookings by dropdown selections.
+## What this app actually do?
 
+App place a AI generated image to background of the book page while reading text stays on the front. This method makes imagination of the scenes in the story way easier and fun.
 
-WebDemo: https://atacancolbekler.github.io/WonderFolio/
-You need at least one ChatGPT API key to re-imagine the pharagraph.s
 
 ## Setup Guide
+
+WebDemo: https://atacancolbekler.github.io/WonderFolio/
+You need at least one ChatGPT API key to re-imagine the pharagraph.
+
 1) This setup contains two parts data folder placement and an apps executable file.
 
 I am placing my test data folder. put this under 
