@@ -1,12 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ai;
+mod deepl;
 mod diagnostics;
 mod file_browser;
+mod flux;
 mod library;
 mod local_ai;
+mod native_llm;
 mod reader;
 mod reading_store;
+mod scene_ai;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

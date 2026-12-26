@@ -46,6 +46,11 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<(), String> {
 }
 
 impl BookStore {
+    pub fn translation_path(&self, page: usize, language: &str) -> PathBuf {
+        // Language codes come from the application's fixed list.
+        self.directory
+            .join(format!("translation-{page}-{language}.txt"))
+    }
     pub fn open(path: &Path, title: &str) -> Result<Self, String> {
         Self::open_in(data_root()?, path, title)
     }

@@ -3,17 +3,41 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::{diagnostics, reading_store};
+use crate::{diagnostics, flux, reading_store, scene_ai};
 
 const RELEASE: &str =
     "https://github.com/leejet/stable-diffusion.cpp/releases/download/master-1282-96eeca1";
 const MODEL_URL: &str =
     "https://huggingface.co/samoudi/sd-turbo-gguf/resolve/main/sd_turbo_q4_0.gguf";
 const MODEL_SHA: &str = "d069ef2b2d3d5c2465662d706c242a1016db56163c109bd7e3008a94cdd00359";
+
+static PROGRESS: OnceLock<Mutex<String>> = OnceLock::new();
+
+pub(crate) fn set_progress(message: impl Into<String>) {
+    if let Ok(mut progress) = PROGRESS.get_or_init(Default::default).lock() {
+        *progress = message.into();
+    }
+}
+
+pub(crate) fn progress() -> String {
+    PROGRESS
+        .get_or_init(Default::default)
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+struct ClearProgress;
+impl Drop for ClearProgress {
+    fn drop(&mut self) {
+        set_progress("");
+    }
+}
 
 fn runtime_asset() -> Result<(&'static str, &'static str), String> {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
@@ -36,7 +60,7 @@ fn runtime_asset() -> Result<(&'static str, &'static str), String> {
     }
 }
 
-fn download(url: &str, path: &Path, expected_sha: &str) -> Result<(), String> {
+pub(crate) fn download(url: &str, path: &Path, expected_sha: &str) -> Result<(), String> {
     let temp = path.with_extension("download");
     let result = (|| -> Result<(), String> {
         let agent = ureq::Agent::new_with_config(
@@ -48,7 +72,25 @@ fn download(url: &str, path: &Path, expected_sha: &str) -> Result<(), String> {
             .get(url)
             .call()
             .map_err(|e| format!("Download failed: {e}"))?;
-        let mut reader = response.into_body().into_reader();
+        let body = response.into_body();
+        let total = body.content_length();
+        let mut reader = body.into_reader();
+        let name = path.to_string_lossy().to_ascii_lowercase();
+        let label = if name.contains("qwen3vl") {
+            "FLUX text encoder"
+        } else if name.contains("flux3") {
+            "FLUX diffusion model"
+        } else if name.contains("flux2_ae") {
+            "FLUX VAE"
+        } else if name.contains("qwen") {
+            "scene model"
+        } else if path.to_string_lossy().contains("sd_turbo") {
+            "image model"
+        } else {
+            "native runtime"
+        };
+        let mut received = 0u64;
+        let mut last_update = u64::MAX;
         let mut file = File::create(&temp).map_err(|e| e.to_string())?;
         let mut hash = Sha256::new();
         let mut buf = vec![0u8; 1024 * 1024];
@@ -61,6 +103,20 @@ fn download(url: &str, path: &Path, expected_sha: &str) -> Result<(), String> {
             }
             io::Write::write_all(&mut file, &buf[..count]).map_err(|e| e.to_string())?;
             hash.update(&buf[..count]);
+            received += count as u64;
+            let update = total
+                .filter(|n| *n > 0)
+                .map(|n| received * 100 / n)
+                .unwrap_or(received / (16 * 1024 * 1024));
+            if update != last_update {
+                let amount = if total.is_some_and(|n| n > 0) {
+                    format!("{update}%")
+                } else {
+                    format!("{} MB", received / (1024 * 1024))
+                };
+                set_progress(format!("Downloading {label} · {amount}"));
+                last_update = update;
+            }
         }
         drop(file);
         let actual: String = hash
@@ -97,7 +153,7 @@ fn find_cli(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn unpack(archive: &Path, directory: &Path) -> Result<(), String> {
+pub(crate) fn unpack(archive: &Path, directory: &Path) -> Result<(), String> {
     let mut zip = zip::ZipArchive::new(File::open(archive).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Invalid runtime archive: {e}"))?;
     fs::create_dir_all(directory).map_err(|e| e.to_string())?;
@@ -121,7 +177,7 @@ fn unpack(archive: &Path, directory: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn prepare(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+fn prepare_runtime(root: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(root).map_err(|e| e.to_string())?;
     let cli = if let Some(path) = std::env::var_os("WONDERFOLIO_SD_CLI") {
         let path = PathBuf::from(path)
@@ -158,54 +214,85 @@ fn prepare(root: &Path) -> Result<(PathBuf, PathBuf), String> {
         }
         cli
     };
+    cli.canonicalize().map_err(|e| e.to_string())
+}
+
+fn prepare_sd_model(root: &Path) -> Result<PathBuf, String> {
     let model = root.join("sd_turbo_q4_0.gguf");
     if !model.exists() {
         diagnostics::event("Downloading SD Turbo Q4 model (about 1.85 GB)");
         download(MODEL_URL, &model, MODEL_SHA)?;
     }
-    Ok((cli.canonicalize().map_err(|e| e.to_string())?, model))
+    std::path::absolute(model).map_err(|e| e.to_string())
 }
 
 pub fn generate(title: &str, page: &str, backend: &str, destination: &Path) -> Result<(), String> {
+    let _progress = ClearProgress;
+    set_progress("Preparing local scene model…");
+    let is_flux = matches!(backend, "flux3-cpu" | "flux3-auto");
+    let prompt = scene_ai::extract(title, page, is_flux)?;
     let root = reading_store::data_root()?.join("local-ai");
-    let (cli, model) = prepare(&root)?;
+    set_progress("Preparing local image model…");
+    let cli = prepare_runtime(&root)?;
     let temp = std::path::absolute(destination.with_extension("local-tmp.png"))
         .map_err(|e| e.to_string())?;
     let _ = fs::remove_file(&temp);
-    // Keep the visual description near the start of the short CLIP context.
-    let excerpt: String = page
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(320)
-        .collect();
-    let title: String = title.chars().take(60).collect();
-    let prompt = format!(
-        "Cinematic realistic illustration, detailed scene, atmospheric lighting. {excerpt} Book: {title}"
-    );
-    diagnostics::event("Generating image with native SD Turbo Q4");
     let mut command = Command::new(&cli);
-    command
-        .arg("-m")
-        .arg(std::path::absolute(&model).map_err(|e| e.to_string())?)
-        .args([
-            "-p",
-            &prompt,
-            "-W",
-            "512",
-            "-H",
-            "512",
-            "--steps",
-            "4",
-            "--cfg-scale",
-            "1.0",
-            "--sampling-method",
-            "euler_a",
-            "-o",
-        ])
-        .arg(&temp);
-    if backend == "cpu" {
+    if is_flux {
+        let components = flux::prepare(&root)?;
+        diagnostics::event("Generating image with native FLUX.3 Klein Q4");
+        set_progress("Generating image with FLUX.3 Klein…");
+        command
+            .arg("--diffusion-model")
+            .arg(components.diffusion)
+            .arg("--llm")
+            .arg(components.encoder)
+            .arg("--vae")
+            .arg(components.vae)
+            .args([
+                "-p",
+                &prompt,
+                "-W",
+                "1024",
+                "-H",
+                "768",
+                "--steps",
+                "16",
+                "--cfg-scale",
+                "1.0",
+                "--sampling-method",
+                "euler",
+                "-o",
+            ])
+            .arg(&temp);
+        if backend == "flux3-auto" {
+            command.arg("--offload-to-cpu");
+        }
+    } else {
+        let model = prepare_sd_model(&root)?;
+        diagnostics::event("Generating image with native SD Turbo Q4");
+        set_progress("Generating image with SD Turbo…");
+        command
+            .arg("-m")
+            .arg(model)
+            .args([
+                "-p",
+                &prompt,
+                "-W",
+                "512",
+                "-H",
+                "512",
+                "--steps",
+                "4",
+                "--cfg-scale",
+                "1.0",
+                "--sampling-method",
+                "euler_a",
+                "-o",
+            ])
+            .arg(&temp);
+    }
+    if matches!(backend, "cpu" | "flux3-cpu") {
         command.args(["--backend", "cpu"]);
     }
     if let Some(parent) = cli.parent() {

@@ -30,7 +30,7 @@ impl Provider {
         match self {
             Self::OpenAi => "OpenAI",
             Self::Gemini => "Gemini",
-            Self::Local => "Local GPU",
+            Self::Local => "Local AI",
             Self::Meta => "Meta Muse",
         }
     }
@@ -47,8 +47,10 @@ impl Provider {
                 ("Nano Banana 2 Lite", "gemini-3.1-flash-lite-image"),
             ],
             Self::Local => &[
-                ("SD Turbo Q4 · GPU auto", "auto"),
-                ("SD Turbo Q4 · CPU compatibility", "cpu"),
+                ("SD Turbo Q4 · scene AI · CPU", "cpu"),
+                ("SD Turbo Q4 · scene AI · GPU auto", "auto"),
+                ("FLUX.3 Klein Q4 · scene AI · CPU", "flux3-cpu"),
+                ("FLUX.3 Klein Q4 · scene AI · GPU auto", "flux3-auto"),
             ],
             Self::Meta => &[
                 ("Muse Image 2", "muse-image-2.0"),
@@ -70,12 +72,18 @@ pub struct Connection {
     models: [usize; 4],
     input: String,
     show_prompt: bool,
+    flux_approved: bool,
 }
 
 impl Default for Connection {
     fn default() -> Self {
         let env_key = |name| std::env::var(name).unwrap_or_default().trim().to_owned();
-        let keys = [env_key("OPENAI_API_KEY"), env_key("GEMINI_API_KEY"), String::new(), env_key("META_MODEL_API_KEY")];
+        let keys = [
+            env_key("OPENAI_API_KEY"),
+            env_key("GEMINI_API_KEY"),
+            String::new(),
+            env_key("META_MODEL_API_KEY"),
+        ];
         let provider = if keys[0].is_empty() && !keys[1].is_empty() {
             Provider::Gemini
         } else {
@@ -87,6 +95,7 @@ impl Default for Connection {
             models: [0, 0, 0, 0],
             input: String::new(),
             show_prompt: false,
+            flux_approved: false,
         }
     }
 }
@@ -94,6 +103,10 @@ impl Default for Connection {
 impl Connection {
     pub fn connected(&self) -> bool {
         !self.keys[self.provider.index()].is_empty()
+            && (!self.flux_selected() || self.flux_approved)
+    }
+    fn flux_selected(&self) -> bool {
+        self.provider == Provider::Local && self.models[2] >= 2
     }
     pub fn provider(&self) -> Provider {
         self.provider
@@ -150,7 +163,7 @@ impl Connection {
                         ui.selectable_value(&mut self.provider, Provider::OpenAi, "OpenAI");
                         ui.selectable_value(&mut self.provider, Provider::Gemini, "Gemini");
                         ui.selectable_value(&mut self.provider, Provider::Meta, "Meta Muse");
-                        ui.selectable_value(&mut self.provider, Provider::Local, "Local GPU");
+                        ui.selectable_value(&mut self.provider, Provider::Local, "Local AI");
                     });
                 if previous != self.provider { self.input.clear(); }
             });
@@ -160,11 +173,25 @@ impl Connection {
             });
             if self.provider == Provider::Local {
                 ui.label(label(
-                    "Runs on this computer using stable-diffusion.cpp. First use downloads the native runtime and about 1.85 GB of model weights. GPU support depends on the device; CPU generation can be slow.",
-                    "stable-diffusion.cpp ile bu bilgisayarda çalışır. İlk kullanımda yerel çalışma zamanı ve yaklaşık 1,85 GB model indirilir. GPU desteği cihaza bağlıdır; CPU yavaş olabilir."
+                    "Runs llama.cpp and stable-diffusion.cpp locally. The native runtimes, scene model and selected image model download on first use. No Ollama is required.",
+                    "llama.cpp ve stable-diffusion.cpp yerelde çalışır. Yerel çalışma zamanları, sahne modeli ve seçilen görsel modeli ilk kullanımda indirilir. Ollama gerekmez."
                 ));
-                ui.hyperlink_to(label("SD Turbo model license and details ↗", "SD Turbo lisansı ve ayrıntıları ↗"),
-                    "https://huggingface.co/samoudi/sd-turbo-gguf");
+                if !self.flux_selected() {
+                    ui.hyperlink_to(label("SD Turbo model license and details ↗", "SD Turbo lisansı ve ayrıntıları ↗"),
+                        "https://huggingface.co/samoudi/sd-turbo-gguf");
+                }
+                if self.flux_selected() {
+                    ui.label(label(
+                        "FLUX.3 downloads about 6.35 GB of additional weights. Review the FLUX Kommunity License and your eligibility before using it.",
+                        "FLUX.3 yaklaşık 6,35 GB ek model indirir. Kullanmadan önce FLUX Kommunity lisansını ve uygunluğunuzu inceleyin."
+                    ));
+                    ui.hyperlink_to(label("FLUX Kommunity License ↗", "FLUX Kommunity lisansı ↗"),
+                        "https://huggingface.co/black-forest-labs/flux-3-image-klein/blob/main/LICENSE.md");
+                    ui.checkbox(&mut self.flux_approved, label(
+                        "I have reviewed the license and want to use FLUX.3",
+                        "Lisansı inceledim ve FLUX.3 kullanmak istiyorum"
+                    ));
+                }
             } else {
             ui.label(label("Re-imagine sends the full page text and book title to the selected provider. API charges may apply.",
                 "Yeniden hayal et, tüm sayfa metnini ve kitap adını seçilen sağlayıcıya gönderir. API ücreti doğabilir."));
@@ -186,7 +213,10 @@ impl Connection {
             }
             ui.horizontal(|ui| {
                 if ui.button(label("Cancel", "İptal")).clicked() { close = true; }
-                if ui.add_enabled(self.provider == Provider::Local || self.connected() || !self.input.trim().is_empty(),
+                let can_connect = if self.provider == Provider::Local {
+                    !self.flux_selected() || self.flux_approved
+                } else { self.connected() || !self.input.trim().is_empty() };
+                if ui.add_enabled(can_connect,
                     egui::Button::new(label("Connect / Done", "Bağlan / Bitti"))).clicked()
                 {
                     if self.provider == Provider::Local {
@@ -231,7 +261,7 @@ pub fn generate(
     );
     if config.provider == Provider::Local {
         if config.key.is_empty() {
-            return Err("Enable Local GPU in AI connections first.".into());
+            return Err("Enable Local AI in AI connections first.".into());
         }
         return crate::local_ai::generate(book_title, page, config.model, destination);
     }

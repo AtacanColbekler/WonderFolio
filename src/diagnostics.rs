@@ -15,7 +15,7 @@ pub fn path() -> Result<PathBuf, String> {
     Ok(reading_store::data_root()?.join("reader.log"))
 }
 
-/// Call with stage information only. Never pass API keys or book text.
+/// Log stages and extracted scene descriptions. Never pass API keys or raw book text.
 pub fn event(message: &str) {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)

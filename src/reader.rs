@@ -71,6 +71,7 @@ pub struct ReaderView {
     status: Option<String>,
     debug_open: bool,
     image_only: bool,
+    translator: crate::deepl::Translator,
 }
 
 impl ReaderView {
@@ -106,6 +107,7 @@ impl ReaderView {
             status,
             debug_open: false,
             image_only: false,
+            translator: Default::default(),
         }
     }
 
@@ -218,8 +220,14 @@ impl ReaderView {
             }
         }
         self.update_image(ui);
+        if let Some(result) = self.translator.poll(ui.ctx()) {
+            self.status = Some(match result {
+                Ok(()) => "DeepL translation ready.".into(),
+                Err(error) => error,
+            });
+        }
         // Disable the entire reader UI while the worker owns a generation request.
-        if self.generation.is_some() {
+        if self.generation.is_some() || self.translator.is_busy() {
             ui.disable();
         }
         if let Some(texture) = &self.texture {
@@ -329,7 +337,11 @@ impl ReaderView {
             return back;
         };
         let count = content.pages.len();
-        let (previous, next) = if connection.prompt_open() || self.generation.is_some() {
+        let (previous, next) = if connection.prompt_open()
+            || self.generation.is_some()
+            || self.translator.is_open()
+            || self.translator.is_busy()
+        {
             (false, false)
         } else {
             ui.input(|i| {
@@ -359,11 +371,13 @@ impl ReaderView {
                     ui.label(RichText::new(format!("{} {}", label("Page", "Sayfa"), self.page + 1)).size(14.0).color(AMBER));
                     if self.generation.is_some() {
                         ui.label(RichText::new(label("Generating image…", "Görsel oluşturuluyor…")).color(AMBER));
+                    } else if self.translator.is_busy() {
+                        ui.label(RichText::new(label("Translating with DeepL…", "DeepL ile çevriliyor…")).color(AMBER));
                     } else if let Some(status) = &self.status {
                         ui.label(RichText::new(status).color(AMBER));
                     }
                     ui.add_space(16.0);
-                    let text = &content.pages[self.page];
+                    let text = self.translator.displayed(self.page).unwrap_or(&content.pages[self.page]);
                     if text.trim().is_empty() {
                         ui.label(RichText::new(label("No selectable text on this page. Scanned pages need OCR.", "Bu sayfada seçilebilir metin yok. Taranmış sayfalar OCR gerektirir.")).color(MUTED));
                     } else {
@@ -376,6 +390,7 @@ impl ReaderView {
             pos2(panel.left(), screen.bottom() - 60.0),
             pos2(panel.right(), screen.bottom() - 15.0),
         );
+        let has_page_text = !content.pages[self.page].trim().is_empty();
         ui.scope_builder(UiBuilder::new().max_rect(footer), |ui| {
             ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
                 if ui
@@ -421,8 +436,34 @@ impl ReaderView {
                         connection.prompt();
                     }
                 }
+                if self.translator.displayed(self.page).is_some()
+                    && ui.button(label("Original", "Orijinal")).clicked()
+                {
+                    self.translator.original(self.page);
+                    self.status = None;
+                }
+                if ui
+                    .add_enabled(
+                        has_page_text,
+                        egui::Button::new(label("Translate · DeepL", "Çevir · DeepL")),
+                    )
+                    .clicked()
+                {
+                    self.translator.open();
+                }
             });
         });
+        if self.translator.dialog(ui.ctx(), lang) {
+            let cache = self
+                .store
+                .as_ref()
+                .map(|s| s.translation_path(self.page, self.translator.language()));
+            if let Some(content) = &self.content {
+                self.translator
+                    .start(self.page, content.pages[self.page].clone(), cache);
+            }
+            self.status = None;
+        }
         let connected = connection.ui(ui.ctx(), lang);
         if connected {
             crate::diagnostics::event("Image provider selected for this session");
@@ -458,6 +499,10 @@ impl ReaderView {
                             ))
                             .color(MUTED),
                         );
+                        let local_progress = crate::local_ai::progress();
+                        if !local_progress.is_empty() {
+                            ui.label(RichText::new(local_progress).color(AMBER));
+                        }
                         ui.label(
                             RichText::new(format!("{:.0}s", started.elapsed().as_secs_f64()))
                                 .color(AMBER),
