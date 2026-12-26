@@ -3,6 +3,12 @@
   <img src="screenshot/image.png" alt="Alt text" width="400">
 </p>
 
+<p align="center">
+    🌍 Language Translation
+    🏜️ AI Image Generation
+</p>
+
+
 
 
 I created this app to enrich readers’ imaginations and bring science-fiction stories to life through visual storytelling.
